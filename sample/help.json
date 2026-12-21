@@ -1,0 +1,9 @@
+{
+  "source": "Sample Help.md",
+  "title": "Sample Help",
+  "bundle": "build/Sample.help",
+  "bundle_id": "com.example.Sample.help",
+  "app_bundle_id": "com.example.Sample",
+  "web": "build/Sample Help Web",
+  "images": "help-images"
+}

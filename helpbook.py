@@ -1,52 +1,80 @@
 #!/usr/bin/env python3
-r"""Build SkunkTracker's help from the Markdown draft.
+r"""helpbook: build a Mac help book, and the same pages for the web, from one Markdown file.
 
-    Tools/build_help.py            # from the repo root, or from anywhere
+    python3 helpbook.py help.json                     # build everything the settings name
+    python3 helpbook.py help.json --clear-tips-cache  # then make Tips show the new pages
 
-Reads Support/SkunkTracker Help.md and writes:
+Uses only the Python standard library (3.9 or later). Building the Mac bundle's
+search indexes needs macOS, for Apple's hiutil; elsewhere the bundle is built
+without them, and the web pages are the same.
 
-- Support/SkunkTracker.help: the Mac help bundle (Help > SkunkTracker Help).
-  The Mac project copies this folder into the app as is. The script replaces
-  the whole folder and builds its search index with Apple's hiutil.
-- Support/SkunkTracker Help Web: the same pages for the website. Upload the
-  folder's contents to mobilegeographics.com/skunktracker/help/, where the iOS
-  app's Help button opens it. Not to /skunktracker/ itself: that folder's
-  index.html is the product page, published by Sitely.
+Settings (help.json). Paths are relative to the settings file:
+
+    {
+      "source": "My App Help.md",           the Markdown draft (required)
+      "title": "My App Help",               the book's title (required)
+      "bundle": "MyApp.help",               the Mac help bundle to write; leave out for web only
+      "bundle_id": "com.example.MyApp.help",   the bundle's CFBundleIdentifier (required with "bundle");
+                                            must match the app's CFBundleHelpBookName
+      "app_bundle_id": "com.example.MyApp", the app's identifier, for --clear-tips-cache
+      "web": "My App Help Web",             the web pages to write; leave out for no web copy
+      "images": "help-images",              pictures; copied into both outputs as images/
+      "locale": "en",                       the bundle's .lproj and the pages' lang (default en)
+      "css": "help.css"                     a style sheet to use in place of the built-in one
+    }
+
+The script deletes and rewrites "bundle" and "web" on every run, so don't edit
+them, or keep anything else in them.
 
 How the draft maps to pages:
 - Each "# " heading starts a page. "## " and "### " are sections in it.
-- The "Page tree:" list in the first HTML comment gives the order and nesting.
-  The first page is the book's front page (index.html), with the contents.
-- A page title in double quotes, such as "Network sources", becomes a link to
+- The "Page tree:" list in the first HTML comment gives the order and nesting,
+  one title per line, indented two spaces per level below the first (which is
+  indented two). The first page is the book's front page (index.html), with the
+  contents. Without a page tree, the pages are in draft order, all at one level.
+  A title may end in "(folder)", which is ignored.
+- A page title in double quotes, such as "Getting started", becomes a link to
   that page.
 - HTML comments are left out. So are block quotes that start with 📷, which are
-  screenshot notes. Other block quotes appear as notes.
-- Images: ![Description](images/name.png) shows Support/help-images/name.png.
-  The images folder is copied into both outputs.
+  notes about screenshots to take. Other block quotes appear as notes.
+- Images: ![Description](images/name.png) shows name.png from the "images"
+  folder. Hidden files in that folder, such as .gitkeep, aren't copied.
 - Supported Markdown: paragraphs, "- " and "1. " lists (one level of nesting,
   indented 2 to 4 spaces), **bold**, *italic*, `code`, [links](url), and
   ![images](path). Nothing else.
 
-Seeing changes: help opens in Tips, which keeps its own copy of each app's
-help book, keyed on the app's version (2.1 and so on). After rebuilding the
-app under the same version, Tips keeps showing the old pages until you clear
-that copy. Quit Tips, then:
+Every page gets a contents sidebar (in windows at least 720 points wide), a
+breadcrumb trail, and previous and next links, in light and dark appearance.
 
-    killall helpd
+In the app (Xcode):
+- Add the bundle to the Mac target as a folder reference, so it's copied into
+  the app's Resources as is.
+- In the app's Info.plist, set CFBundleHelpBookFolder to the bundle's folder
+  name (MyApp.help) and CFBundleHelpBookName to its "bundle_id".
+- Help > My App Help then calls NSApplication's showHelp:, which opens the book.
+
+Seeing changes: on current macOS, help opens in the Tips app, which keeps its
+own copy of each app's help book, keyed on the app's version, not the
+bundle's. After rebuilding the app under the same version, Tips keeps showing
+the old pages until that copy is cleared. --clear-tips-cache does it: it quits
+Tips, stops helpd, and deletes the copies for "app_bundle_id". By hand:
+
+    killall Tips helpd
     find ~/Library/Group\ Containers/group.com.apple.helpviewer.content/Library/Caches \
          ~/Library/Caches/com.apple.helpd/Generated \
-         -maxdepth 1 -name 'com.mobilegeographics.SkunkTracker*' -exec rm -rf {} + 2>/dev/null
-
-(This works in zsh and bash, and when either copy is missing; a plain rm with
-wildcards fails in zsh when nothing matches.)
+         -maxdepth 1 -name 'com.example.MyApp*' -exec rm -rf {} + 2>/dev/null
 
 People who install a new version of the app see the new help without this.
 
-Uses only the Python standard library.
+Rebuilding with no page changes keeps the old search indexes (hiutil's output
+differs from run to run), so under version control the bundle shows no changes.
 """
 
+import argparse
+import glob
 import hashlib
 import html
+import json
 import os
 import plistlib
 import re
@@ -54,15 +82,9 @@ import shutil
 import subprocess
 import sys
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SUPPORT = os.path.join(ROOT, "Support")
-SOURCE = os.path.join(SUPPORT, "SkunkTracker Help.md")
-IMAGES = os.path.join(SUPPORT, "help-images")
-BUNDLE = os.path.join(SUPPORT, "SkunkTracker.help")
-WEB = os.path.join(SUPPORT, "SkunkTracker Help Web")
-
-BOOK_TITLE = "SkunkTracker Help"
-BUNDLE_ID = "com.mobilegeographics.SkunkTracker.help"  # must match the app's CFBundleHelpBookName
+# Set from the settings file by load_settings().
+SOURCE = IMAGES = BUNDLE = WEB = None
+BOOK_TITLE = BUNDLE_ID = APP_BUNDLE_ID = None
 LOCALE = "en"
 
 CSS = """
@@ -391,8 +413,8 @@ def write_pages(folder, rendered):
             f.write(content)
     with open(os.path.join(folder, "help.css"), "w", encoding="utf-8") as f:
         f.write(CSS.lstrip())
-    # hidden files, such as the .gitkeep that keeps the empty folder in git, stay behind
-    if os.path.isdir(IMAGES) and any(not name.startswith(".") for name in os.listdir(IMAGES)):
+    # hidden files, such as a .gitkeep that keeps an empty folder in git, stay behind
+    if IMAGES and os.path.isdir(IMAGES) and any(not name.startswith(".") for name in os.listdir(IMAGES)):
         shutil.copytree(IMAGES, os.path.join(folder, "images"), ignore=shutil.ignore_patterns(".*"))
 
 
@@ -411,9 +433,10 @@ def content_version(rendered):
 def build_bundle(rendered):
     version = content_version(rendered)
     lproj = os.path.join(BUNDLE, "Contents", "Resources", LOCALE + ".lproj")
-    index_names = ("SkunkTracker.cshelpindex", "SkunkTracker.helpindex")
+    stem = os.path.splitext(os.path.basename(os.path.normpath(BUNDLE)))[0]
+    index_names = (stem + ".cshelpindex", stem + ".helpindex")
     # hiutil's output differs from run to run, so when the pages haven't changed keep the old indexes,
-    # and a rebuild with nothing new (the Mac app's Build Help phase, say) leaves git with no changes
+    # and a rebuild with nothing new leaves version control with no changes
     old_indexes = {}
     try:
         with open(os.path.join(BUNDLE, "Contents", "Info.plist"), "rb") as f:
@@ -436,23 +459,26 @@ def build_bundle(rendered):
         "CFBundleSignature": "hbwr",
         "CFBundleVersion": version,
         "HPDBookAccessPath": "index.html",
-        "HPDBookIndexPath": "SkunkTracker.helpindex",
-        "HPDBookCSIndexPath": "SkunkTracker.cshelpindex",
+        "HPDBookIndexPath": index_names[1],
+        "HPDBookCSIndexPath": index_names[0],
         "HPDBookTitle": BOOK_TITLE,
         "HPDBookType": "3",
     }
     with open(os.path.join(BUNDLE, "Contents", "Info.plist"), "wb") as f:
         plistlib.dump(info, f)
     with open(os.path.join(lproj, "InfoPlist.strings"), "w", encoding="utf-8") as f:
-        f.write('"HPDBookTitle" = "%s";\n' % BOOK_TITLE)
+        f.write('"HPDBookTitle" = "%s";\n' % BOOK_TITLE.replace("\\", "\\\\").replace('"', '\\"'))
 
     # Search indexes: Core Spotlight for current macOS, and the older format too.
+    have_hiutil = shutil.which("hiutil") is not None
     for kind, name in zip(("corespotlight", "lsm"), index_names):
         if name in old_indexes:
             with open(os.path.join(lproj, name), "wb") as f:
                 f.write(old_indexes[name])
-        else:
+        elif have_hiutil:
             subprocess.run(["hiutil", "-I", kind, "-Caf", os.path.join(lproj, name), lproj], check=True)
+        else:
+            print("hiutil not found (it comes with macOS): %s has no search index" % name, file=sys.stderr)
 
 
 def build_web(rendered):
@@ -460,11 +486,87 @@ def build_web(rendered):
     write_pages(WEB, rendered)
 
 
-def main():
+def clear_tips_cache():
+    """Make Tips show the help as it is now, not the copy it saved for this version of the app."""
+    if not APP_BUNDLE_ID:
+        sys.exit('--clear-tips-cache needs "app_bundle_id" in the settings')
+    subprocess.run(["killall", "Tips", "helpd"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    home = os.path.expanduser("~")
+    for folder in (os.path.join(home, "Library", "Group Containers", "group.com.apple.helpviewer.content",
+                                "Library", "Caches"),
+                   os.path.join(home, "Library", "Caches", "com.apple.helpd", "Generated")):
+        for path in glob.glob(os.path.join(glob.escape(folder), glob.escape(APP_BUNDLE_ID) + "*")):
+            if os.path.isdir(path) and not os.path.islink(path):
+                shutil.rmtree(path, ignore_errors=True)
+            else:
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+
+
+def load_settings(path):
+    global SOURCE, IMAGES, BUNDLE, WEB, BOOK_TITLE, BUNDLE_ID, APP_BUNDLE_ID, LOCALE, CSS
+    with open(path, encoding="utf-8") as f:
+        settings = json.load(f)
+    known = {"source", "title", "bundle", "bundle_id", "app_bundle_id", "web", "images", "locale", "css"}
+    unknown = sorted(set(settings) - known)
+    if unknown:
+        sys.exit("%s: unknown settings %s" % (path, ", ".join(unknown)))
+    base = os.path.dirname(os.path.abspath(path))
+
+    def resolve(key):
+        value = settings.get(key)
+        return os.path.normpath(os.path.join(base, value)) if value else None
+
+    for key in ("source", "title"):
+        if not settings.get(key):
+            sys.exit('%s: "%s" is required' % (path, key))
+    SOURCE, IMAGES, BUNDLE, WEB = resolve("source"), resolve("images"), resolve("bundle"), resolve("web")
+    BOOK_TITLE = settings["title"]
+    BUNDLE_ID = settings.get("bundle_id")
+    APP_BUNDLE_ID = settings.get("app_bundle_id")
+    LOCALE = settings.get("locale", "en")
+    if BUNDLE and not BUNDLE_ID:
+        sys.exit('%s: "bundle_id" is required with "bundle"' % path)
+    if not BUNDLE and not WEB:
+        sys.exit('%s: nothing to build; give "bundle", "web", or both' % path)
+    # Each run deletes the outputs, so they mustn't hold anything else the build needs.
+    inputs = [os.path.abspath(path), SOURCE, IMAGES, resolve("css")]
+    for output in (BUNDLE, WEB):
+        if not output:
+            continue
+        out = os.path.realpath(output)
+        if out in (os.path.realpath(os.path.expanduser("~")), os.path.realpath(os.sep)) or any(
+                p and (os.path.realpath(p) + os.sep).startswith(out + os.sep) for p in inputs):
+            sys.exit("%s: refusing to replace %s, which holds the draft, its settings, or its pictures"
+                     % (path, output))
+    if BUNDLE and WEB and os.path.realpath(BUNDLE) == os.path.realpath(WEB):
+        sys.exit('%s: "bundle" and "web" must be different folders' % path)
+    if settings.get("css"):
+        with open(resolve("css"), encoding="utf-8") as f:
+            CSS = f.read()
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Build a Mac help book and web pages from one Markdown file.")
+    parser.add_argument("settings", help="the settings file, such as help.json")
+    parser.add_argument("--clear-tips-cache", action="store_true",
+                        help="afterwards, clear the copy of the help that Tips saved for this version of the app")
+    args = parser.parse_args(argv)
+    load_settings(args.settings)
+
     rendered = build()
-    build_bundle(rendered)
-    build_web(rendered)
-    print("Built %d pages into %s and %s" % (len(rendered), os.path.relpath(BUNDLE, ROOT), os.path.relpath(WEB, ROOT)))
+    built = []
+    if BUNDLE:
+        build_bundle(rendered)
+        built.append(os.path.relpath(BUNDLE))
+    if WEB:
+        build_web(rendered)
+        built.append(os.path.relpath(WEB))
+    print("Built %d page%s into %s" % (len(rendered), "" if len(rendered) == 1 else "s", " and ".join(built)))
+    if args.clear_tips_cache:
+        clear_tips_cache()
 
 
 if __name__ == "__main__":
