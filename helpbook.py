@@ -392,8 +392,9 @@ def write_pages(folder, rendered, extra_index_names=()):
         shutil.copyfile(os.path.join(folder, "index.html"), os.path.join(folder, name))
     with open(os.path.join(folder, "help.css"), "w", encoding="utf-8") as f:
         f.write(CSS.lstrip())
-    if os.path.isdir(IMAGES):
-        shutil.copytree(IMAGES, os.path.join(folder, "images"))
+    # hidden files, such as the .gitkeep that keeps the empty folder in git, stay behind
+    if os.path.isdir(IMAGES) and any(not name.startswith(".") for name in os.listdir(IMAGES)):
+        shutil.copytree(IMAGES, os.path.join(folder, "images"), ignore=shutil.ignore_patterns(".*"))
 
 
 def content_version(rendered):
