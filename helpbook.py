@@ -410,8 +410,20 @@ def content_version(rendered):
 
 def build_bundle(rendered):
     version = content_version(rendered)
-    shutil.rmtree(BUNDLE, ignore_errors=True)
     lproj = os.path.join(BUNDLE, "Contents", "Resources", LOCALE + ".lproj")
+    index_names = ("SkunkTracker.cshelpindex", "SkunkTracker.helpindex")
+    # hiutil's output differs from run to run, so when the pages haven't changed keep the old indexes,
+    # and a rebuild with nothing new (the Mac app's Build Help phase, say) leaves git with no changes
+    old_indexes = {}
+    try:
+        with open(os.path.join(BUNDLE, "Contents", "Info.plist"), "rb") as f:
+            if plistlib.load(f).get("CFBundleVersion") == version:
+                for name in index_names:
+                    with open(os.path.join(lproj, name), "rb") as f:
+                        old_indexes[name] = f.read()
+    except (OSError, plistlib.InvalidFileException):
+        old_indexes = {}
+    shutil.rmtree(BUNDLE, ignore_errors=True)
     write_pages(lproj, rendered)
 
     info = {
@@ -435,8 +447,12 @@ def build_bundle(rendered):
         f.write('"HPDBookTitle" = "%s";\n' % BOOK_TITLE)
 
     # Search indexes: Core Spotlight for current macOS, and the older format too.
-    for kind, name in (("corespotlight", "SkunkTracker.cshelpindex"), ("lsm", "SkunkTracker.helpindex")):
-        subprocess.run(["hiutil", "-I", kind, "-Caf", os.path.join(lproj, name), lproj], check=True)
+    for kind, name in zip(("corespotlight", "lsm"), index_names):
+        if name in old_indexes:
+            with open(os.path.join(lproj, name), "wb") as f:
+                f.write(old_indexes[name])
+        else:
+            subprocess.run(["hiutil", "-I", kind, "-Caf", os.path.join(lproj, name), lproj], check=True)
 
 
 def build_web(rendered):
