@@ -32,8 +32,12 @@ app under the same version, Tips keeps showing the old pages until you clear
 that copy. Quit Tips, then:
 
     killall helpd
-    rm -rf ~/Library/Group\ Containers/group.com.apple.helpviewer.content/Library/Caches/com.mobilegeographics.SkunkTracker.*
-    rm -rf ~/Library/Caches/com.apple.helpd/Generated/com.mobilegeographics.SkunkTracker.help*
+    find ~/Library/Group\ Containers/group.com.apple.helpviewer.content/Library/Caches \
+         ~/Library/Caches/com.apple.helpd/Generated \
+         -maxdepth 1 -name 'com.mobilegeographics.SkunkTracker*' -exec rm -rf {} + 2>/dev/null
+
+(This works in zsh and bash, and when either copy is missing; a plain rm with
+wildcards fails in zsh when nothing matches.)
 
 People who install a new version of the app see the new help without this.
 
