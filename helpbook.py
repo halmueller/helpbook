@@ -9,8 +9,9 @@ Reads Support/SkunkTracker Help.md and writes:
   The Mac project copies this folder into the app as is. The script replaces
   the whole folder and builds its search index with Apple's hiutil.
 - Support/SkunkTracker Help Web: the same pages for the website. Upload the
-  folder's contents to mobilegeographics.com/skunktracker/; the iOS app's Help
-  button opens doc.html there, which is a copy of index.html.
+  folder's contents to mobilegeographics.com/skunktracker/help/, where the iOS
+  app's Help button opens it. Not to /skunktracker/ itself: that folder's
+  index.html is the product page, published by Sitely.
 
 How the draft maps to pages:
 - Each "# " heading starts a page. "## " and "### " are sections in it.
@@ -383,13 +384,11 @@ def build():
     return rendered
 
 
-def write_pages(folder, rendered, extra_index_names=()):
+def write_pages(folder, rendered):
     os.makedirs(folder, exist_ok=True)
     for name, content in rendered.items():
         with open(os.path.join(folder, name), "w", encoding="utf-8") as f:
             f.write(content)
-    for name in extra_index_names:
-        shutil.copyfile(os.path.join(folder, "index.html"), os.path.join(folder, name))
     with open(os.path.join(folder, "help.css"), "w", encoding="utf-8") as f:
         f.write(CSS.lstrip())
     # hidden files, such as the .gitkeep that keeps the empty folder in git, stay behind
@@ -458,7 +457,7 @@ def build_bundle(rendered):
 
 def build_web(rendered):
     shutil.rmtree(WEB, ignore_errors=True)
-    write_pages(WEB, rendered, extra_index_names=("doc.html",))
+    write_pages(WEB, rendered)
 
 
 def main():
