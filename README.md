@@ -1,3 +1,5 @@
+Warning: written mostly by Claude Code, and not tested thoroughly. Pull requests and feedback are welcome.
+
 # helpbook
 
 Write your Mac app's help in one Markdown file. `helpbook.py` turns it into an Apple help book, the
